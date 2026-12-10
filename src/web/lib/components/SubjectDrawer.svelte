@@ -7,6 +7,7 @@
     getPlatformBadgeClass,
     getRelationBadgeClass,
     getScoreTierClass,
+    getStaffRoleBadgeClass,
     getTagBadgeClass
   } from '$lib/tag-colors.js';
 
@@ -15,18 +16,22 @@
     onClose,
     onSelectSubject,
     onSearchTag,
+    onSelectPerson,
     onCollectionSaved
   }: {
     subjectId: number | null;
     onClose: () => void;
     onSelectSubject: (id: number) => void;
     onSearchTag?: (tag: string) => void;
+    onSelectPerson?: (personId: number, personName: string, roleHint?: string) => void;
     onCollectionSaved: () => void;
   } = $props();
 
   let loading = $state(false);
   let refreshing = $state(false);
   let saving = $state(false);
+  let togglingEpId = $state<number | null>(null);
+  let showAllStaff = $state(false);
   let errorMsg = $state('');
   let statusNotice = $state('');
   let detail = $state<SubjectDrawerDetail | null>(null);
@@ -100,6 +105,7 @@
       editEpStatus = data.myCollection.epStatus;
       editComment = data.myCollection.comment;
       if (!opts?.silent) {
+        showAllStaff = false;
         queueMicrotask(() => {
           if (drawerBodyEl) drawerBodyEl.scrollTop = 0;
         });
@@ -172,6 +178,47 @@
       statusNotice = `远端刷新失败: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
       refreshing = false;
+    }
+  }
+
+  async function handleToggleEpisode(ep: SubjectDrawerDetail['episodes'][number]) {
+    if (!detail || togglingEpId !== null) return;
+    togglingEpId = ep.id;
+    statusNotice = '';
+    const nextWatched = !ep.watched;
+    try {
+      const res = await fetch(`/api/episodes/${ep.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subjectId: detail.id,
+          watched: nextWatched,
+          sort: ep.sort,
+          epType: ep.type,
+          name: ep.name,
+          nameCn: ep.nameCn,
+          airdate: ep.airdate
+        })
+      });
+      const out = (await res.json()) as {
+        ok: boolean;
+        watched: boolean;
+        epStatus: number;
+        warning?: string;
+      };
+      if (res.ok && out.ok) {
+        ep.watched = out.watched;
+        editEpStatus = out.epStatus;
+        if (editType === 0 || editType === 1) editType = 3;
+        statusNotice =
+          out.warning ??
+          (out.watched ? `已点格子 EP.${ep.sort}（看过）` : `已取消 EP.${ep.sort} 看过标记`);
+        onCollectionSaved();
+      }
+    } catch (e) {
+      statusNotice = e instanceof Error ? e.message : String(e);
+    } finally {
+      togglingEpId = null;
     }
   }
 
@@ -404,18 +451,60 @@
               </div>
             {/if}
 
-            <!-- 章节列表 -->
+            <!-- 章节列表（点击直接切换单集 watched 点格子） -->
             {#if detail.episodes.length > 0}
               <div class="drawer-section">
-                <div class="drawer-section-title">章节 ({detail.episodes.filter((e) => e.type === 0).length} 正篇)</div>
+                <div class="drawer-section-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <span>章节 ({detail.episodes.filter((e) => e.type === 0).length} 正篇)</span>
+                  <span style="font-size: 11px; font-weight: 400; color: var(--text-muted);">点击话数点格子</span>
+                </div>
                 <div class="ep-grid">
                   {#each detail.episodes.filter((e) => e.type === 0).slice(0, 60) as ep}
-                    <div
+                    <button
+                      type="button"
                       class="ep-pill {ep.watched ? 'watched' : ''}"
-                      title="EP.{ep.sort} {ep.nameCn || ep.name} | 放送: {ep.airdate || '未知'}"
+                      disabled={togglingEpId === ep.id}
+                      onclick={() => handleToggleEpisode(ep)}
+                      title="EP.{ep.sort} {ep.nameCn || ep.name} | 放送: {ep.airdate || '未知'} · 点击{ep.watched ? '取消看过' : '标记看过'}"
                     >
                       {ep.sort}
-                    </div>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            <!-- 制作班底 Staff（点击任意监督/系构/原画筛选其跨番剧高分作品与个人收藏交集） -->
+            {#if detail.staff && detail.staff.length > 0}
+              <div class="drawer-section">
+                <div class="drawer-section-title" style="display: flex; justify-content: space-between; align-items: center;">
+                  <span>制作班底 ({detail.staff.length})</span>
+                  {#if detail.staff.length > 14}
+                    <button
+                      type="button"
+                      class="cv-inline-btn"
+                      onclick={() => (showAllStaff = !showAllStaff)}
+                    >
+                      {showAllStaff ? '收起' : `展开全部 (${detail.staff.length})`}
+                    </button>
+                  {/if}
+                </div>
+                <div class="staff-grid">
+                  {#each showAllStaff ? detail.staff : detail.staff.slice(0, 14) as st (st.id)}
+                    <button
+                      type="button"
+                      class="staff-chip"
+                      onclick={() => onSelectPerson?.(st.id, st.name, st.roles[0])}
+                      title="{st.name} · 担任：{st.roles.join(' / ')}{st.eps ? ` (话数: ${st.eps})` : ''} · 点击在主表筛选高分作品与收藏交集"
+                    >
+                      <span class={getStaffRoleBadgeClass(st.roles[0])} style="flex-shrink: 0;">
+                        {st.roles[0]}
+                      </span>
+                      <span class="staff-name">{st.name}</span>
+                      {#if st.roles.length > 1}
+                        <span style="font-size: 10px; color: var(--text-muted); flex-shrink: 0;">+{st.roles.length - 1}</span>
+                      {/if}
+                    </button>
                   {/each}
                 </div>
               </div>
@@ -434,15 +523,28 @@
               </div>
             {/if}
 
-            <!-- 角色与 CV -->
+            <!-- 角色与 CV（点击声优在主表筛选参与作品与收藏交集） -->
             {#if detail.characters.length > 0}
               <div class="drawer-section">
                 <div class="drawer-section-title">角色与声优</div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px;">
-                  {#each detail.characters.slice(0, 10) as ch}
+                  {#each detail.characters.slice(0, 12) as ch}
                     <div style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="{ch.name} ({ch.cvNames.join(' / ')})">
                       <span style="font-weight: 500;">{ch.name}</span>
-                      {#if ch.cvNames.length > 0}
+                      {#if ch.actors && ch.actors.length > 0}
+                        <span style="color: var(--text-muted); font-size: 11px;"> CV: </span>
+                        {#each ch.actors as actor, idx (actor.id)}
+                          {#if idx > 0}<span style="color: var(--text-muted);">·</span>{/if}
+                          <button
+                            type="button"
+                            class="cv-inline-btn"
+                            onclick={() => onSelectPerson?.(actor.id, actor.name, '声优')}
+                            title="点击筛选声优「{actor.name}」参与的高分作品与收藏交集"
+                          >
+                            {actor.name}
+                          </button>
+                        {/each}
+                      {:else if ch.cvNames.length > 0}
                         <span style="color: var(--text-muted); font-size: 11px;"> CV: {ch.cvNames.join('·')}</span>
                       {/if}
                     </div>

@@ -412,6 +412,17 @@ describe('Bangumi v0 online API client & dashboard (offline MSW)', () => {
             ]
           })
         ),
+        http.get('https://api.bgm.tv/v0/subjects/400602/persons', () =>
+          HttpResponse.json([
+            {
+              id: 35886,
+              name: '斎藤圭一郎',
+              type: 1,
+              relation: '导演',
+              eps: ''
+            }
+          ])
+        ),
         http.get('https://api.bgm.tv/v0/subjects/400602/characters', () =>
           HttpResponse.json([
             {

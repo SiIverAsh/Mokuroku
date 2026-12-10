@@ -98,6 +98,67 @@ export interface BangumiRelatedCharacter {
   }>;
 }
 
+export interface BangumiRelatedPerson {
+  id: number;
+  name: string;
+  type: number; // 1=个人, 2=公司, 3=组合
+  career?: string[];
+  relation: string; // e.g. '导演', '系列构成', '原画', '动画制作'
+  eps?: string;
+  images?: {
+    large?: string;
+    medium?: string;
+    small?: string;
+    grid?: string;
+  } | null;
+}
+
+export interface BangumiPersonDetail {
+  id: number;
+  name: string;
+  type: number;
+  career?: string[];
+  summary?: string;
+  infobox?: WikiV0Item[] | null;
+  stat?: {
+    comments?: number;
+    collects?: number;
+  };
+  images?: {
+    large?: string;
+    medium?: string;
+    small?: string;
+    grid?: string;
+  } | null;
+}
+
+export interface BangumiPersonSubject {
+  id: number;
+  type: number;
+  staff: string;
+  eps: string;
+  name: string;
+  name_cn: string;
+  image?: string;
+}
+
+export interface BangumiPersonCharacter {
+  id: number;
+  name: string;
+  type: number;
+  subject_id: number;
+  subject_type: number;
+  subject_name: string;
+  subject_name_cn: string;
+  staff?: string;
+  images?: {
+    large?: string;
+    medium?: string;
+    small?: string;
+    grid?: string;
+  } | null;
+}
+
 export interface BangumiSubjectRelation {
   id: number;
   type: number;
@@ -346,7 +407,7 @@ export class BangumiClient {
   private async requestRaw(
     pathAndQuery: string,
     init: {
-      method?: 'GET' | 'POST';
+      method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
       auth: 'required' | 'optional' | 'none';
       body?: unknown;
       accept?: string;
@@ -598,6 +659,70 @@ export class BangumiClient {
   }
 
   /**
+   * GET /v0/subjects/{id}/persons
+   */
+  async getSubjectPersons(
+    subjectId: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<BangumiRelatedPerson[]> {
+    const cacheKey = `subject_persons:${subjectId}`;
+    return this.cachedFetch(cacheKey, 24 * 3600_000, options?.forceRefresh, async () => {
+      const res = await this.requestRaw(`/v0/subjects/${subjectId}/persons`, {
+        auth: 'optional'
+      });
+      return (await res.json()) as BangumiRelatedPerson[];
+    });
+  }
+
+  /**
+   * GET /v0/persons/{id}
+   */
+  async getPerson(
+    personId: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<BangumiPersonDetail> {
+    const cacheKey = `person:${personId}`;
+    return this.cachedFetch(cacheKey, 24 * 3600_000, options?.forceRefresh, async () => {
+      const res = await this.requestRaw(`/v0/persons/${personId}`, {
+        auth: 'optional'
+      });
+      return (await res.json()) as BangumiPersonDetail;
+    });
+  }
+
+  /**
+   * GET /v0/persons/{id}/subjects
+   */
+  async getPersonSubjects(
+    personId: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<BangumiPersonSubject[]> {
+    const cacheKey = `person_subjects:${personId}`;
+    return this.cachedFetch(cacheKey, 12 * 3600_000, options?.forceRefresh, async () => {
+      const res = await this.requestRaw(`/v0/persons/${personId}/subjects`, {
+        auth: 'optional'
+      });
+      return (await res.json()) as BangumiPersonSubject[];
+    });
+  }
+
+  /**
+   * GET /v0/persons/{id}/characters
+   */
+  async getPersonCharacters(
+    personId: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<BangumiPersonCharacter[]> {
+    const cacheKey = `person_characters:${personId}`;
+    return this.cachedFetch(cacheKey, 12 * 3600_000, options?.forceRefresh, async () => {
+      const res = await this.requestRaw(`/v0/persons/${personId}/characters`, {
+        auth: 'optional'
+      });
+      return (await res.json()) as BangumiPersonCharacter[];
+    });
+  }
+
+  /**
    * GET /v0/subjects/{id}/characters
    */
   async getSubjectCharacters(
@@ -695,6 +820,34 @@ export class BangumiClient {
       method: 'POST',
       auth: 'required',
       body: payload
+    });
+  }
+
+  /**
+   * PUT /v0/users/-/collections/-/episodes/{episode_id}
+   * type: 0=未收藏, 1=想看, 2=看过, 3=抛弃
+   */
+  async updateEpisodeProgress(episodeId: number, type: 0 | 1 | 2 | 3): Promise<void> {
+    await this.requestRaw(`/v0/users/-/collections/-/episodes/${episodeId}`, {
+      method: 'PUT',
+      auth: 'required',
+      body: { type }
+    });
+  }
+
+  /**
+   * PATCH /v0/users/-/collections/{subject_id}/episodes
+   */
+  async batchUpdateEpisodeProgress(
+    subjectId: number,
+    episodeIds: number[],
+    type: 0 | 1 | 2 | 3
+  ): Promise<void> {
+    if (episodeIds.length === 0) return;
+    await this.requestRaw(`/v0/users/-/collections/${subjectId}/episodes`, {
+      method: 'PATCH',
+      auth: 'required',
+      body: { episode_id: episodeIds, type }
     });
   }
 

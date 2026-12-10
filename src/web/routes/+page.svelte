@@ -6,9 +6,12 @@
   import {
     getPlatformBadgeClass,
     getScoreTierClass,
+    getStaffRoleBadgeClass,
     getTagBadgeClass,
     getTagTone
   } from '$lib/tag-colors.js';
+  import type { PersonWorksGraph, StaffRoleCategory } from '../../person-graph.js';
+  import type { ScrobbleResult } from '../../scrobble/service.js';
   import type { SearchHit } from '../../search.js';
   import type { PageData } from './$types';
 
@@ -23,6 +26,20 @@
   let selectedSubjectId = $state<number | null>(null);
   let syncingCollection = $state(false);
   let syncBanner = $state('');
+
+  // Staff / CV 跨番剧关联图谱状态
+  let livePersonGraph = $state<PersonWorksGraph | null | undefined>(undefined);
+  let personLoading = $state(false);
+  let personFilterHint = $state('');
+  let personScopeFilter = $state<'all' | 'high_score' | 'collected'>('all');
+  let personCategoryFilter = $state<string>('all');
+
+  // 本地追番联动面板状态
+  let showScrobblePanel = $state(false);
+  let scrobbleFileInput = $state('');
+  let scrobbleProgressInput = $state(90);
+  let scrobbling = $state(false);
+  let lastScrobbleResult = $state<ScrobbleResult | null>(null);
 
   $effect(() => {
     if (data.searchQuery && !searchInput) {
@@ -79,6 +96,59 @@
     selectedSubjectId = null;
     searchInput = tagName;
     void runSearch();
+  }
+
+  async function selectPersonGraph(personId: number, personName: string, roleHint?: string) {
+    selectedSubjectId = null;
+    personLoading = true;
+    personFilterHint = roleHint ? `${personName} (${roleHint})` : personName;
+    personScopeFilter = 'all';
+    personCategoryFilter = 'all';
+    try {
+      const res = await fetch(`/api/persons/${personId}/works`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const graph = (await res.json()) as PersonWorksGraph;
+      livePersonGraph = graph;
+    } catch (err) {
+      syncBanner = `获取人物作品图谱失败: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      personLoading = false;
+    }
+  }
+
+  function clearPersonGraph() {
+    livePersonGraph = null;
+    personFilterHint = '';
+    personScopeFilter = 'all';
+    personCategoryFilter = 'all';
+  }
+
+  async function submitLocalScrobble(dryRun: boolean) {
+    const filename = scrobbleFileInput.trim();
+    if (!filename) return;
+    scrobbling = true;
+    try {
+      const res = await fetch('/api/scrobble', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename,
+          progress: Number(scrobbleProgressInput),
+          dryRun
+        })
+      });
+      const out = (await res.json()) as ScrobbleResult;
+      lastScrobbleResult = out;
+      if (!dryRun && out.action === 'watched') {
+        await invalidateAll();
+      }
+    } catch (err) {
+      syncBanner = `点格子请求失败: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      scrobbling = false;
+    }
   }
 
   function toggleRowSubject(id: number) {
@@ -155,6 +225,23 @@
   let displayedSearchHits = $derived(
     liveSearchHits !== null ? liveSearchHits : data.searchQuery ? data.searchResults : null
   );
+  let activePersonGraph = $derived(
+    livePersonGraph !== undefined ? livePersonGraph : data.personGraph
+  );
+  let filteredPersonWorks = $derived.by(() => {
+    if (!activePersonGraph) return [];
+    return activePersonGraph.works.filter((w) => {
+      if (personScopeFilter === 'high_score' && (w.score ?? 0) < 7.5) return false;
+      if (personScopeFilter === 'collected' && w.myCollectionType === null) return false;
+      if (
+        personCategoryFilter !== 'all' &&
+        !w.categories.includes(personCategoryFilter as StaffRoleCategory)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
   let maxDistPct = $derived(
     Math.max(1, ...data.scoreDistribution.flatMap((b) => [b.myPct, b.sitePct]))
   );
@@ -202,6 +289,17 @@
   <div style="display: flex; align-items: center; gap: 6px;">
     <button
       class="btn"
+      type="button"
+      onclick={() => (showScrobblePanel = !showScrobblePanel)}
+      title="本地 MPV 自动点格子 Webhook (≥85%) 与字幕组文件名测试"
+    >
+      <span>本地追番联动</span>
+      {#if data.recentScrobbles.length > 0}
+        <span class="badge badge-green">{data.recentScrobbles.length}</span>
+      {/if}
+    </button>
+    <button
+      class="btn"
       onclick={handlePullCollection}
       disabled={syncingCollection}
       title={data.syncSummary.lastCollectionSync
@@ -216,6 +314,219 @@
     </button>
   </div>
 </header>
+
+{#if showScrobblePanel}
+  <section class="panel" transition:slide={{ duration: 180, easing: cubicOut }}>
+    <div class="panel-header">
+      <div class="panel-title">
+        <span>本地追番自动点格子</span>
+        <span class="badge badge-cyan">POST /api/scrobble · ≥85%</span>
+        <span style="font-size: 11px; font-weight: 400; color: var(--text-muted);" title="终端运行 pnpm mokuroku install-mpv 一键部署 Lua 脚本至 MPV">
+          MPV 安装: <code>pnpm mokuroku install-mpv</code>
+        </span>
+      </div>
+      <button class="btn btn-xs" type="button" onclick={() => (showScrobblePanel = false)}>收起</button>
+    </div>
+    <div class="panel-body" style="display: flex; flex-direction: column; gap: 8px;">
+      <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+        <input
+          class="input"
+          style="flex: 1; min-width: 260px;"
+          placeholder="输入字幕组文件名或路径，例如：[LoliHouse] 葬送的芙莉莲 / Sousou no Frieren - 03 [WebRip 1080p].mkv"
+          bind:value={scrobbleFileInput}
+        />
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary);">
+          进度%
+          <input class="input" type="number" min="0" max="100" style="width: 58px;" bind:value={scrobbleProgressInput} />
+        </label>
+        <button class="btn" type="button" disabled={scrobbling} onclick={() => submitLocalScrobble(true)}>
+          解析预演
+        </button>
+        <button class="btn btn-primary" type="button" disabled={scrobbling} onclick={() => submitLocalScrobble(false)}>
+          执行点格子
+        </button>
+      </div>
+
+      {#if lastScrobbleResult}
+        <div style="font-size: 11px; color: var(--text-secondary); display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+          <span class="badge {lastScrobbleResult.ok ? 'badge-green' : 'badge-rose'}">{lastScrobbleResult.action}</span>
+          <span>解析: <strong>{lastScrobbleResult.parsed.rawTitle || '-'}</strong> · EP.{lastScrobbleResult.parsed.episode ?? '-'} ({lastScrobbleResult.parsed.kind})</span>
+          {#if lastScrobbleResult.subject}
+            <span>→ 命中 <button type="button" class="cv-inline-btn" data-subject-trigger onclick={() => (selectedSubjectId = lastScrobbleResult!.subject!.id)}>{lastScrobbleResult.subject.nameCn || lastScrobbleResult.subject.name}</button></span>
+          {/if}
+          {#if lastScrobbleResult.episode}
+            <span>EP.{lastScrobbleResult.episode.sort} ({lastScrobbleResult.episode.nameCn || lastScrobbleResult.episode.name})</span>
+          {/if}
+          {#if lastScrobbleResult.warning}
+            <span style="color: var(--amber);">({lastScrobbleResult.warning})</span>
+          {/if}
+        </div>
+      {/if}
+
+      {#if data.recentScrobbles.length > 0}
+        <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center;">
+          <span style="font-size: 11px; color: var(--text-muted);">最近自动点格子：</span>
+          {#each data.recentScrobbles as log (log.id)}
+            <button
+              type="button"
+              class="badge {log.syncedOnline ? 'badge-green' : 'badge-blue'} badge-clickable"
+              data-subject-trigger
+              onclick={() => (selectedSubjectId = log.subjectId)}
+              title="{log.filename} | 播放 {log.progressPct}% | {log.scrobbledAt.slice(0, 19).replace('T', ' ')}"
+            >
+              {log.subjectTitle} EP.{log.episodeSort}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </section>
+{/if}
+
+<!-- 跨番剧 Staff / CV 关联图谱面板（点击抽屉内任意监督/系构/原画/声优原位展开） -->
+{#if personLoading || activePersonGraph}
+  <section class="panel" transition:slide={{ duration: 220, easing: cubicOut }}>
+    <div class="panel-header" style="flex-wrap: wrap;">
+      <div class="panel-title" style="flex-wrap: wrap;">
+        {#if personLoading}
+          <span class="spin-dot" aria-hidden="true"></span>
+          <span>正在加载演职员作品图谱：{personFilterHint}...</span>
+        {:else if activePersonGraph}
+          <span>Staff / CV 关联图谱：{activePersonGraph.person.nameCn || activePersonGraph.person.name}</span>
+          {#if activePersonGraph.person.nameCn && activePersonGraph.person.name !== activePersonGraph.person.nameCn}
+            <span style="font-size: 11px; font-weight: 400; color: var(--text-muted);">{activePersonGraph.person.name}</span>
+          {/if}
+          <span class="badge badge-neutral">动画 {activePersonGraph.stats.totalAnimeWorks}</span>
+          <span class="badge badge-purple">高分≥7.5 {activePersonGraph.stats.highScoreCount}</span>
+          <span class="badge badge-green">
+            收藏交集 {activePersonGraph.stats.collectedCount}{activePersonGraph.stats.myAvgRate ? ` · 我的均分 ★${activePersonGraph.stats.myAvgRate}` : ''}
+          </span>
+        {/if}
+      </div>
+
+      {#if activePersonGraph && !personLoading}
+        <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+          <button
+            type="button"
+            class="filter-pill"
+            class:is-active={personScopeFilter === 'all'}
+            onclick={() => (personScopeFilter = 'all')}
+          >
+            全部 ({activePersonGraph.works.length})
+          </button>
+          <button
+            type="button"
+            class="filter-pill"
+            class:is-active={personScopeFilter === 'high_score'}
+            onclick={() => (personScopeFilter = 'high_score')}
+          >
+            高分 ≥7.5 ({activePersonGraph.stats.highScoreCount})
+          </button>
+          <button
+            type="button"
+            class="filter-pill"
+            class:is-active={personScopeFilter === 'collected'}
+            onclick={() => (personScopeFilter = 'collected')}
+          >
+            个人收藏交集 ({activePersonGraph.stats.collectedCount})
+          </button>
+
+          <select
+            class="select"
+            style="height: 24px; font-size: 11px;"
+            bind:value={personCategoryFilter}
+            aria-label="按担任职能筛选"
+          >
+            <option value="all">全部职能</option>
+            {#each activePersonGraph.stats.categoryCounts as c}
+              <option value={c.category}>{c.category} ({c.count})</option>
+            {/each}
+          </select>
+
+          <a
+            class="btn btn-xs"
+            href="https://bgm.tv/person/{activePersonGraph.person.id}"
+            target="_blank"
+            rel="noreferrer"
+            style="text-decoration: none;"
+          >
+            Bangumi ↗
+          </a>
+          <button class="btn btn-xs" type="button" onclick={clearPersonGraph}>关闭</button>
+        </div>
+      {/if}
+    </div>
+
+    {#if activePersonGraph && !personLoading}
+      <div class="table-wrap">
+        {#if filteredPersonWorks.length === 0}
+          <div style="padding: 12px; color: var(--text-muted);">当前筛选条件下暂无匹配作品</div>
+        {:else}
+          <table class="compact-table">
+            <thead>
+              <tr>
+                <th style="width: 68px;">平台</th>
+                <th style="width: 30%;">参与番剧</th>
+                <th style="width: 28%;">担任职位 / 配音角色</th>
+                <th style="width: 88px;">首播日</th>
+                <th class="num" style="width: 58px;">全站分</th>
+                <th class="num" style="width: 68px;">排名</th>
+                <th style="width: 98px; text-align: center;">我的收藏交集</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each filteredPersonWorks as work (work.subjectId)}
+                <tr
+                  data-subject-trigger
+                  class:is-selected={selectedSubjectId === work.subjectId}
+                  onclick={() => toggleRowSubject(work.subjectId)}
+                >
+                  <td><span class={getPlatformBadgeClass(work.platformLabel)}>{work.platformLabel}</span></td>
+                  <td title="{work.nameCn || work.name} | {work.name} (#{work.subjectId})">
+                    <span class="subj-title">{work.nameCn || work.name}</span>
+                    {#if work.nameCn && work.name !== work.nameCn}
+                      <span class="subj-sub">{work.name}</span>
+                    {/if}
+                  </td>
+                  <td title="{work.roles.join(' / ')}{work.eps ? ` | 参与话数: ${work.eps}` : ''}">
+                    <div class="tag-inline-list" style="align-items: center;">
+                      {#each work.roles.slice(0, 2) as r}
+                        <span class={getStaffRoleBadgeClass(r)}>{r}</span>
+                      {/each}
+                      {#if work.roles.length > 2}
+                        <span style="font-size: 11px; color: var(--text-muted);">+{work.roles.length - 2}</span>
+                      {/if}
+                    </div>
+                  </td>
+                  <td style="color: var(--text-secondary);">{work.date ?? '-'}</td>
+                  <td class="num">
+                    {#if work.score}
+                      <span class={getScoreTierClass(work.score)}>{work.score.toFixed(1)}</span>
+                    {:else}
+                      <span class="score-none">-</span>
+                    {/if}
+                  </td>
+                  <td class="num" style="color: var(--text-secondary);">
+                    {work.rank ? `#${work.rank}` : '-'}
+                  </td>
+                  <td style="text-align: center;">
+                    {#if work.myCollectionType && COLLECTION_BADGE[work.myCollectionType]}
+                      <span class="badge {COLLECTION_BADGE[work.myCollectionType].cls}">
+                        {COLLECTION_BADGE[work.myCollectionType].label}{work.myRate > 0 ? ` ★${work.myRate}` : ''}
+                      </span>
+                    {:else}
+                      <span style="color: var(--text-muted);">-</span>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </div>
+    {/if}
+  </section>
+{/if}
 
 {#if data.onlineError}
   <div
@@ -708,5 +1019,6 @@
   onClose={() => (selectedSubjectId = null)}
   onSelectSubject={(id) => (selectedSubjectId = id)}
   onSearchTag={(tag) => searchByTag(tag)}
+  onSelectPerson={(pid, pname, roleHint) => void selectPersonGraph(pid, pname, roleHint)}
   onCollectionSaved={() => void invalidateAll()}
 />

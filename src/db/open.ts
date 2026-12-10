@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { ensureDir, getAppPaths } from '../config.js';
 
 export const MAX_API_CACHE_ROWS = 400;
+export const MAX_SCROBBLE_LOG_ROWS = 200;
 
 const COLLECTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS collection (
@@ -73,6 +74,24 @@ CREATE TABLE IF NOT EXISTS sync_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scrobble_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_key TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  parsed_title TEXT NOT NULL,
+  parsed_episode REAL NOT NULL,
+  subject_id INTEGER NOT NULL,
+  subject_title TEXT NOT NULL DEFAULT '',
+  episode_id INTEGER NOT NULL,
+  episode_sort REAL NOT NULL,
+  progress_pct REAL NOT NULL,
+  synced_online INTEGER NOT NULL DEFAULT 0,
+  scrobbled_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrobble_log_time ON scrobble_log(scrobbled_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_scrobble_log_file ON scrobble_log(file_key);
 `;
 
 function migrateCollectionColumns(db: Database.Database): void {

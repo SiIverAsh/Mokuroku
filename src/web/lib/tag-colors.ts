@@ -231,3 +231,17 @@ export function getScoreTierClass(score: number | null | undefined): string {
   if (score >= 6.0) return 'score-pill score-ok';
   return 'score-pill score-low';
 }
+
+export function getStaffRoleBadgeClass(rawRole: string): string {
+  const r = rawRole.trim();
+  if (/导演|监督/.test(r) && !/作画|音响|美术|摄影/.test(r)) return 'badge badge-purple';
+  if (/系列构成|脚本|编剧|剧本/.test(r)) return 'badge badge-indigo';
+  if (/原作|原案/.test(r)) return 'badge badge-emerald';
+  if (/人物设定|角色设计|作画监督|主动画师/.test(r)) return 'badge badge-amber';
+  if (/原画|补间/.test(r)) return 'badge badge-rose';
+  if (/分镜|演出/.test(r)) return 'badge badge-cyan';
+  if (/音乐|音响|歌/.test(r)) return 'badge badge-teal';
+  if (/动画制作|制作/.test(r)) return 'badge badge-sky';
+  if (/声优|CV|主角|配角|客串/i.test(r)) return 'badge badge-blue';
+  return 'badge badge-neutral';
+}

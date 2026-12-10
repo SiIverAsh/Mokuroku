@@ -8,6 +8,13 @@ import {
 } from '../../../db/constants.js';
 import { readApiCache } from '../../../db/open.js';
 import {
+  type DrawerStaffItem,
+  type PersonWorksGraph,
+  extractDrawerStaff,
+  getPersonWorksGraph
+} from '../../../person-graph.js';
+import { type ScrobbleLogEntry, listRecentScrobbles } from '../../../scrobble/service.js';
+import {
   type SearchHit,
   extractWikiV0Metadata,
   searchSubjectsOnline
@@ -114,6 +121,8 @@ export interface DashboardData {
   seasonalAnime: SeasonalAnimeItem[];
   tasteTags: TasteTagItem[];
   recommendations: RecommendationItem[];
+  recentScrobbles: ScrobbleLogEntry[];
+  personGraph: PersonWorksGraph | null;
   searchQuery: string;
   searchType: number | null;
   searchResults: SearchHit[];
@@ -299,6 +308,7 @@ export async function getDashboardData(
     platform?: number | null;
     q?: string;
     searchType?: number | null;
+    personId?: number | null;
     now?: Date;
   }
 ): Promise<DashboardData> {
@@ -812,6 +822,17 @@ export async function getDashboardData(
     }
   }
 
+  let personGraph: PersonWorksGraph | null = null;
+  if (params?.personId && Number.isInteger(params.personId) && params.personId > 0) {
+    try {
+      personGraph = await getPersonWorksGraph(collectionDb, client, params.personId);
+    } catch (err) {
+      recordOnlineError(err);
+    }
+  }
+
+  const recentScrobbles = listRecentScrobbles(collectionDb, 8);
+
   const cacheCountRow = collectionDb
     .prepare('SELECT COUNT(*) AS cnt FROM api_cache')
     .get() as { cnt: number };
@@ -838,6 +859,8 @@ export async function getDashboardData(
     seasonalAnime,
     tasteTags,
     recommendations: topRecommendations,
+    recentScrobbles,
+    personGraph,
     searchQuery,
     searchType,
     searchResults
@@ -877,11 +900,13 @@ export interface SubjectDrawerDetail {
     duration: string | null;
     watched: boolean;
   }>;
+  staff: DrawerStaffItem[];
   characters: Array<{
     id: number;
     name: string;
     roleType: number;
     cvNames: string[];
+    actors: Array<{ id: number; name: string }>;
   }>;
   relations: Array<{
     relatedId: number;
@@ -918,10 +943,11 @@ export async function getSubjectDrawerDetail(
     return null;
   }
 
-  const [epPage, charList, relList] = await Promise.all([
+  const [epPage, personList, charList, relList] = await Promise.all([
     client
       .getSubjectEpisodes(subjectId, { type: 0, limit: 100, forceRefresh })
       .catch(() => ({ total: 0, limit: 100, offset: 0, data: [] })),
+    client.getSubjectPersons(subjectId, { forceRefresh }).catch(() => []),
     client.getSubjectCharacters(subjectId, { forceRefresh }).catch(() => []),
     client.getSubjectRelations(subjectId, { forceRefresh }).catch(() => [])
   ]);
@@ -962,12 +988,21 @@ export async function getSubjectDrawerDetail(
       (ep.type === 0 && (colRow?.ep_status ?? 0) > 0 && ep.sort <= (colRow?.ep_status ?? 0))
   }));
 
-  const characters = charList.slice(0, 16).map((ch) => ({
-    id: ch.id,
-    name: ch.name,
-    roleType: ch.relation === '主角' ? 1 : ch.relation === '配角' ? 2 : 3,
-    cvNames: Array.from(new Set((ch.actors ?? []).map((a) => a.name).filter(Boolean)))
-  }));
+  const staff = extractDrawerStaff(personList, 32);
+
+  const characters = charList.slice(0, 16).map((ch) => {
+    const actorMap = new Map<number, string>();
+    for (const a of ch.actors ?? []) {
+      if (a?.id && a.name) actorMap.set(a.id, a.name);
+    }
+    return {
+      id: ch.id,
+      name: ch.name,
+      roleType: ch.relation === '主角' ? 1 : ch.relation === '配角' ? 2 : 3,
+      cvNames: Array.from(new Set((ch.actors ?? []).map((a) => a.name).filter(Boolean))),
+      actors: Array.from(actorMap.entries()).map(([id, name]) => ({ id, name }))
+    };
+  });
 
   const relations = relList.slice(0, 20).map((rel) => ({
     relatedId: rel.id,
@@ -1007,6 +1042,7 @@ export async function getSubjectDrawerDetail(
     metaTags: Array.isArray(subject.meta_tags) ? subject.meta_tags : [],
     infobox: infoboxGrouped,
     episodes,
+    staff,
     characters,
     relations,
     myCollection: {

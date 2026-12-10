@@ -11,11 +11,15 @@ export const load: PageServerLoad = async ({ url }) => {
   const typeRaw = url.searchParams.get('type');
   const searchType =
     typeRaw !== null && typeRaw !== '' ? Number(typeRaw) : null;
+  const personRaw = url.searchParams.get('person');
+  const personId =
+    personRaw !== null && personRaw !== '' ? Number(personRaw) : null;
 
   return getDashboardData(getServerCollectionDb(), getServerBangumiClient(), {
     season,
     platform,
     q,
-    searchType
+    searchType,
+    personId
   });
 };
